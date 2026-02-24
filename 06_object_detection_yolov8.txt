@@ -1,0 +1,291 @@
+================================================================
+PROJECT 6: OBJECT DETECTION WITH YOLOv8
+GitHub Repo Name: object-detection-yolov8
+Year: 2022-2025 (Relevant)
+Tech Stack: Python, Ultralytics YOLOv8, OpenCV, Flask
+================================================================
+
+# object_detection.py
+
+import cv2
+import numpy as np
+import os
+import time
+import argparse
+from pathlib import Path
+import matplotlib.pyplot as plt
+from ultralytics import YOLO
+
+# ── CONFIG ──────────────────────────────────────────────────
+MODEL_PATH   = 'yolov8n.pt'   # yolov8n/s/m/l/x
+CONF_THRESH  = 0.5
+IOU_THRESH   = 0.45
+IMG_SIZE     = 640
+# ────────────────────────────────────────────────────────────
+
+COCO_COLORS = {
+    i: tuple(np.random.randint(50, 255, 3).tolist())
+    for i in range(80)
+}
+
+class ObjectDetector:
+    def __init__(self, model_path=MODEL_PATH, conf=CONF_THRESH, iou=IOU_THRESH):
+        print(f"Loading YOLOv8 model: {model_path}")
+        self.model = YOLO(model_path)
+        self.conf  = conf
+        self.iou   = iou
+
+    def detect_image(self, image_path, save_path=None):
+        """Detect objects in a single image"""
+        results = self.model.predict(
+            source=image_path,
+            conf=self.conf,
+            iou=self.iou,
+            imgsz=IMG_SIZE,
+            verbose=False
+        )
+        annotated = results[0].plot()
+        if save_path:
+            cv2.imwrite(save_path, annotated)
+        return results[0], annotated
+
+    def detect_video(self, video_path, output_path='output.mp4', show=True):
+        """Process video frame by frame"""
+        cap = cv2.VideoCapture(video_path)
+        fps    = int(cap.get(cv2.CAP_PROP_FPS))
+        width  = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+        writer = cv2.VideoWriter(
+            output_path,
+            cv2.VideoWriter_fourcc(*'mp4v'),
+            fps, (width, height)
+        )
+
+        frame_count, total_time = 0, 0
+        while cap.isOpened():
+            ret, frame = cap.read()
+            if not ret:
+                break
+            t0 = time.time()
+            results = self.model.predict(frame, conf=self.conf, iou=self.iou, verbose=False)
+            dt = time.time() - t0
+            total_time += dt
+
+            annotated = results[0].plot()
+            fps_text = f"FPS: {1/dt:.1f}"
+            cv2.putText(annotated, fps_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (0,255,0), 2)
+            writer.write(annotated)
+            frame_count += 1
+
+            if show:
+                cv2.imshow('Detection', annotated)
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    break
+
+        cap.release()
+        writer.release()
+        cv2.destroyAllWindows()
+        avg_fps = frame_count / total_time if total_time > 0 else 0
+        print(f"Processed {frame_count} frames | Avg FPS: {avg_fps:.1f}")
+
+    def detect_webcam(self, camera_id=0):
+        """Real-time webcam detection"""
+        cap = cv2.VideoCapture(camera_id)
+        print("Press 'q' to quit, 's' to save frame")
+        frame_count = 0
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            results = self.model.predict(frame, conf=self.conf, iou=self.iou, verbose=False)
+            annotated = results[0].plot()
+            n_obj = len(results[0].boxes)
+            cv2.putText(annotated, f"Objects: {n_obj}", (10, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1, (0,255,0), 2)
+            cv2.imshow('YOLOv8 Webcam', annotated)
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord('q'):
+                break
+            elif key == ord('s'):
+                cv2.imwrite(f'capture_{frame_count}.jpg', annotated)
+                print(f"Saved capture_{frame_count}.jpg")
+            frame_count += 1
+        cap.release()
+        cv2.destroyAllWindows()
+
+    def get_detection_summary(self, results):
+        """Parse detection results into structured format"""
+        boxes  = results.boxes
+        labels = results.names
+        detections = []
+        for box in boxes:
+            cls_id     = int(box.cls)
+            conf       = float(box.conf)
+            x1,y1,x2,y2 = map(int, box.xyxy[0])
+            detections.append({
+                'class'     : labels[cls_id],
+                'confidence': round(conf, 3),
+                'bbox'      : [x1, y1, x2, y2]
+            })
+        return detections
+
+    def custom_train(self, data_yaml, epochs=50, img_size=640, batch=16):
+        """Fine-tune YOLOv8 on custom dataset"""
+        self.model.train(
+            data   = data_yaml,
+            epochs = epochs,
+            imgsz  = img_size,
+            batch  = batch,
+            project= 'runs/train',
+            name   = 'custom_detector'
+        )
+        print("Training complete. Results saved to runs/train/custom_detector/")
+
+    def export_model(self, format='onnx'):
+        """Export model to different formats"""
+        self.model.export(format=format)
+        print(f"Model exported to {format} format.")
+
+def plot_results(image_path, results):
+    """Visualize results with matplotlib"""
+    img    = cv2.imread(image_path)
+    img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    plt.figure(figsize=(12, 8))
+    plt.imshow(img_rgb)
+    ax = plt.gca()
+    for box in results.boxes:
+        x1,y1,x2,y2 = box.xyxy[0]
+        cls_id = int(box.cls)
+        conf   = float(box.conf)
+        label  = results.names[cls_id]
+        color  = [c/255 for c in COCO_COLORS[cls_id]]
+        rect = plt.Rectangle((x1, y1), x2-x1, y2-y1,
+                              fill=False, edgecolor=color, linewidth=2)
+        ax.add_patch(rect)
+        ax.text(x1, y1-5, f"{label} {conf:.2f}", color=color, fontsize=9,
+                bbox=dict(boxstyle='round', facecolor='white', alpha=0.5))
+    plt.axis('off')
+    plt.title('YOLOv8 Detection Results')
+    plt.savefig('detection_result.png', bbox_inches='tight')
+    plt.show()
+
+def benchmark(detector, test_images):
+    """Benchmark detection speed"""
+    times = []
+    for img in test_images:
+        t0 = time.time()
+        detector.detect_image(img)
+        times.append(time.time() - t0)
+    print(f"Avg inference time: {np.mean(times)*1000:.1f}ms | FPS: {1/np.mean(times):.1f}")
+
+def main():
+    parser = argparse.ArgumentParser(description='YOLOv8 Object Detection')
+    parser.add_argument('--mode',  default='image', choices=['image','video','webcam','train'])
+    parser.add_argument('--source', default='test.jpg')
+    parser.add_argument('--model',  default='yolov8n.pt')
+    parser.add_argument('--conf',   default=0.5, type=float)
+    args = parser.parse_args()
+
+    detector = ObjectDetector(model_path=args.model, conf=args.conf)
+
+    if args.mode == 'image':
+        if not os.path.exists(args.source):
+            print(f"Source '{args.source}' not found. Running on a sample URL...")
+            args.source = 'https://ultralytics.com/images/bus.jpg'
+        results, annotated = detector.detect_image(args.source, save_path='result.jpg')
+        detections = detector.get_detection_summary(results)
+        print(f"\nDetected {len(detections)} objects:")
+        for d in detections:
+            print(f"  {d['class']:15s} | conf: {d['confidence']:.3f} | bbox: {d['bbox']}")
+
+    elif args.mode == 'video':
+        detector.detect_video(args.source)
+    elif args.mode == 'webcam':
+        detector.detect_webcam()
+    elif args.mode == 'train':
+        detector.custom_train(data_yaml=args.source)
+
+if __name__ == '__main__':
+    main()
+
+
+# ── flask_api.py (REST API for object detection) ─────────────
+"""
+from flask import Flask, request, jsonify
+import base64, cv2, numpy as np
+from object_detection import ObjectDetector
+
+app = Flask(__name__)
+detector = ObjectDetector()
+
+@app.route('/detect', methods=['POST'])
+def detect():
+    if 'image' not in request.files:
+        return jsonify({'error': 'No image provided'}), 400
+    file = request.files['image']
+    np_img = np.frombuffer(file.read(), np.uint8)
+    img = cv2.imdecode(np_img, cv2.IMREAD_COLOR)
+    cv2.imwrite('temp.jpg', img)
+    results, annotated = detector.detect_image('temp.jpg', 'output.jpg')
+    detections = detector.get_detection_summary(results)
+    with open('output.jpg', 'rb') as f:
+        encoded = base64.b64encode(f.read()).decode()
+    return jsonify({'detections': detections, 'annotated_image': encoded})
+
+if __name__ == '__main__':
+    app.run(debug=True, host='0.0.0.0', port=5000)
+"""
+
+# ── requirements.txt ─────────────────────────────────────────
+"""
+ultralytics>=8.0.0
+opencv-python>=4.6.0
+numpy>=1.23.0
+matplotlib>=3.6.0
+flask>=2.2.0
+torch>=1.13.0
+torchvision>=0.14.0
+"""
+
+# ── README.md ────────────────────────────────────────────────
+"""
+# Object Detection with YOLOv8
+
+## Overview
+Real-time object detection using Ultralytics YOLOv8 with support for
+images, videos, webcam, and custom training.
+
+## Features
+- Image/Video/Webcam detection
+- Custom dataset training (YOLO format)
+- REST API with Flask
+- Model export (ONNX, TensorRT, CoreML)
+- Benchmarking utility
+
+## Setup
+```bash
+pip install -r requirements.txt
+python object_detection.py --mode image --source test.jpg
+python object_detection.py --mode webcam
+python object_detection.py --mode train --source data.yaml
+```
+
+## API
+```bash
+python flask_api.py
+curl -X POST http://localhost:5000/detect -F "image=@test.jpg"
+```
+
+## Custom Training
+Create a data.yaml:
+```yaml
+path: ./dataset
+train: images/train
+val: images/val
+names:
+  0: cat
+  1: dog
+```
+Then: `python object_detection.py --mode train --source data.yaml`
+"""
